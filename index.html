@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CS Department Assistant</title>
+<style>
+:root{--bg:#f3f5fa;--card:#fff;--ink:#1c2338;--muted:#5d667f;--accent:#7a1f2b;--accent-ink:#fff;--bot:#e6e9f3;--line:#d5dae8}
+@media (prefers-color-scheme:dark){:root{--bg:#12151f;--card:#1b2030;--ink:#eceef6;--muted:#9aa3bd;--accent:#e0788a;--accent-ink:#1b1220;--bot:#262c40;--line:#323a52}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;display:flex;flex-direction:column;max-width:720px;margin:0 auto}
+header{padding:16px 16px 8px}
+h1{font:700 1.35rem/1.2 Georgia,serif;margin:0}
+header p{margin:4px 0 0;color:var(--muted);font-size:.9rem}
+#chat{flex:1;overflow-y:auto;padding:8px 16px;display:flex;flex-direction:column;gap:10px}
+.m{max-width:86%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-wrap:break-word}
+.bot{background:var(--bot);align-self:flex-start;border-bottom-left-radius:4px}
+.me{background:var(--accent);color:var(--accent-ink);align-self:flex-end;border-bottom-right-radius:4px}
+#chips{display:flex;gap:8px;overflow-x:auto;padding:4px 16px}
+#chips button{flex:none;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:6px 12px;font:inherit;font-size:.85rem;cursor:pointer}
+form{display:flex;gap:8px;padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px))}
+input{flex:1;min-width:0;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:12px;padding:12px;font:inherit}
+button.b{border:0;border-radius:12px;padding:0 16px;background:var(--accent);color:var(--accent-ink);font:inherit;font-weight:600;cursor:pointer}
+button.mic.on{outline:3px solid var(--muted)}
+#mute{background:none;border:0;color:var(--muted);font:inherit;font-size:.85rem;cursor:pointer;padding:0 16px 4px;text-align:right}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Computer Science Department Assistant</h1>
+  <p>St. Joseph's College, Tiruchirappalli. Ask by typing or tap the mic.</p>
+</header>
+<div id="chat" aria-live="polite"></div>
+<div id="chips"></div>
+<button id="mute" type="button">Voice replies: on</button>
+<form id="f">
+  <button class="b mic" id="mic" type="button" aria-label="Speak your question">Mic</button>
+  <input id="q" placeholder="Ask about courses, faculty, fees..." autocomplete="off">
+  <button class="b" type="submit">Ask</button>
+</form>
+
+<script>
+const DATA_FILE = "data.txt";
+const STOP = new Set("a an the is are was were of in on at to for and or with what which who whom how when where do does did can i me my you your it its this that there their about tell give please any have has be by from as".split(" "));
+const SYN = {head:"hod", hods:"hod", fees:"fee", cost:"fee", price:"fee", teacher:"faculty", teachers:"faculty", staff:"faculty", professor:"faculty", mail:"email", subject:"subject", syllabus:"subject", company:"placement", companies:"placement", job:"placement", salary:"package", timing:"timing", time:"timing", hours:"timing", long:"year", duration:"year", start:"begin", introduc:"begin", establish:"begin", began:"begin", begin:"begin", found:"begin"};
+
+let chunks = [], df = {};
+
+function tokens(s){
+  s = s.toLowerCase().replace(/\b([a-z])\.([a-z]+)\.?/g, "$1$2");
+  return s.replace(/[^a-z0-9 ]+/g," ").split(/\s+/).filter(w => (w.length > 1 || /\d/.test(w)) && !STOP.has(w)).map(w => {
+    if (SYN[w]) w = SYN[w];
+    if (w.length > 5 && w.endsWith("ed")) w = w.slice(0,-2);
+    if (w.length > 3 && w.endsWith("s")) w = w.slice(0,-1);
+    return SYN[w] || w;
+  });
+}
+
+function parse(text){
+  const out = []; let section = "", q = null;
+  for (let line of text.split(/\r?\n/)){
+    line = line.trim();
+    if (!line) continue;
+    if (line.startsWith("## ")) { section = line.slice(3); q = null; continue; }
+    if (line.startsWith("Q:")) { q = line.slice(2).trim(); continue; }
+    if (line.startsWith("A:") && q) { out.push({type:"qa", q, a:line.slice(2).trim()}); q = null; continue; }
+    if (section && section !== "COMMON QUESTIONS" && line.length > 15) out.push({type:"fact", q:section, a:line});
+  }
+  return out;
+}
+
+function index(list){
+  chunks = list.map(c => ({...c, qt:new Set(tokens(c.q)), at:new Set(tokens(c.a))}));
+  df = {};
+  chunks.forEach(c => new Set([...c.qt, ...c.at]).forEach(t => df[t] = (df[t]||0) + 1));
+}
+
+function answer(query){
+  const qt = [...new Set(tokens(query))];
+  if (!qt.length) return null;
+  const w = t => Math.log((chunks.length + 1) / ((df[t]||0) + 1)) + 1;
+  const total = qt.reduce((s,t) => s + w(t), 0);
+  let best = null, bestScore = 0;
+  for (const c of chunks){
+    let s = 0;
+    for (const t of qt){
+      if (c.qt.has(t)) s += 2 * w(t);
+      else if (c.at.has(t)) s += w(t);
+    }
+    s = (s / (2 * total)) / (1 + 0.03 * c.qt.size) + (c.type === "qa" ? 0.02 : 0);
+    if (s > bestScore) { bestScore = s; best = c; }
+  }
+  return bestScore >= 0.3 ? best.a : null;
+}
+
+/*UI*/
+const chat = document.getElementById("chat"), input = document.getElementById("q");
+let voiceOn = true;
+
+function add(text, who){
+  const d = document.createElement("div");
+  d.className = "m " + who; d.textContent = text;
+  chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
+}
+function speak(text){
+  if (!voiceOn || !("speechSynthesis" in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text); u.lang = "en-IN";
+  speechSynthesis.speak(u);
+}
+function ask(text){
+  text = text.trim(); if (!text) return;
+  add(text, "me");
+  const a = answer(text) || "I could not find that. Try asking about courses, subjects, faculty, fees, timings, placements or contact details.";
+  add(a, "bot"); speak(a);
+}
+
+document.getElementById("f").addEventListener("submit", e => { e.preventDefault(); ask(input.value); input.value = ""; });
+document.getElementById("mute").addEventListener("click", e => {
+  voiceOn = !voiceOn; if (!voiceOn) speechSynthesis.cancel();
+  e.target.textContent = "Voice replies: " + (voiceOn ? "on" : "off");
+});
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition, mic = document.getElementById("mic");
+if (!SR) { mic.disabled = true; mic.title = "Voice input is not supported in this browser. Use Chrome."; }
+else {
+  const r = new SR(); r.lang = "en-IN"; r.interimResults = false;
+  r.onresult = e => ask(e.results[0][0].transcript);
+  r.onend = () => mic.classList.remove("on");
+  r.onerror = () => { mic.classList.remove("on"); add("I could not hear you. Check the microphone permission and try again.", "bot"); };
+  mic.addEventListener("click", () => { speechSynthesis.cancel(); mic.classList.add("on"); r.start(); });
+}
+
+["Who is the HOD?", "Which courses does the department offer?", "B.Sc fees", "Shift timings", "Placement companies", "Contact details"].forEach(t => {
+  const b = document.createElement("button"); b.type = "button"; b.textContent = t;
+  b.onclick = () => ask(t); document.getElementById("chips").appendChild(b);
+});
+
+fetch(DATA_FILE).then(r => r.text()).then(t => {
+  index(parse(t));
+  add("Hello! I can answer questions about the Computer Science department. What would you like to know?", "bot");
+}).catch(() => add("Could not load " + DATA_FILE + ". Make sure it is in the same folder as index.html.", "bot"));
+</script>
+</body>
+</html>

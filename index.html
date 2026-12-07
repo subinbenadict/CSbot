@@ -23,6 +23,7 @@ form{display:flex;gap:8px;padding:10px 16px calc(12px + env(safe-area-inset-bott
 input{flex:1;min-width:0;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:12px;padding:12px;font:inherit}
 button.b{border:0;border-radius:12px;padding:0 16px;background:var(--accent);color:var(--accent-ink);font:inherit;font-weight:600;cursor:pointer}
 button.mic.on{outline:3px solid var(--muted)}
+button.sug{display:block;width:100%;margin-top:8px;text-align:left;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:8px 10px;font:inherit;font-size:.9rem;cursor:pointer}
 #mute{background:none;border:0;color:var(--muted);font:inherit;font-size:.85rem;cursor:pointer;padding:0 16px 4px;text-align:right}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 </style>
@@ -43,13 +44,13 @@ button.mic.on{outline:3px solid var(--muted)}
 
 <script>
 const DATA_FILE = "data.txt";
-const STOP = new Set("a an the is are was were of in on at to for and or with what which who whom how when where do does did can i me my you your it its this that there their about tell give please any have has be by from as".split(" "));
+const STOP = new Set("a an the is are was were of in on at to for and or with what which who whom how when where do does did can i me my you your it its this that there their about tell give please any have has be by from as computer science department college sjc trichy tiruchirappalli st joseph cs sjctni hi hello hey okay ok thanks thank bot name names".split(" "));
 const SYN = {head:"hod", hods:"hod", fees:"fee", cost:"fee", price:"fee", teacher:"faculty", teachers:"faculty", staff:"faculty", professor:"faculty", mail:"email", subject:"subject", syllabus:"subject", company:"placement", companies:"placement", job:"placement", salary:"package", timing:"timing", time:"timing", hours:"timing", long:"year", duration:"year", start:"begin", introduc:"begin", establish:"begin", began:"begin", begin:"begin", found:"begin"};
 
 let chunks = [], df = {};
 
 function tokens(s){
-  s = s.toLowerCase().replace(/\b([a-z])\.([a-z]+)\.?/g, "$1$2");
+  s = s.toLowerCase().replace(/wi-?\s?fi/g, "wifi").replace(/\b([a-z])\.([a-z]+)\.?/g, "$1$2");
   return s.replace(/[^a-z0-9 ]+/g," ").split(/\s+/).filter(w => (w.length > 1 || /\d/.test(w)) && !STOP.has(w)).map(w => {
     if (SYN[w]) w = SYN[w];
     if (w.length > 5 && w.endsWith("ed")) w = w.slice(0,-2);
@@ -77,23 +78,41 @@ function index(list){
   chunks.forEach(c => new Set([...c.qt, ...c.at]).forEach(t => df[t] = (df[t]||0) + 1));
 }
 
-function answer(query){
+function rank(query){
   const qt = [...new Set(tokens(query))];
-  if (!qt.length) return null;
+  if (!qt.length) return [];
   const w = t => Math.log((chunks.length + 1) / ((df[t]||0) + 1)) + 1;
   const total = qt.reduce((s,t) => s + w(t), 0);
-  let best = null, bestScore = 0;
+  const list = [];
   for (const c of chunks){
-    let s = 0;
+    let s = 0, hits = 0;
     for (const t of qt){
-      if (c.qt.has(t)) s += 2 * w(t);
-      else if (c.at.has(t)) s += w(t);
+      if (c.qt.has(t)) { s += 2 * w(t); hits++; }
+      else if (c.at.has(t)) { s += w(t); hits++; }
     }
+    if (!hits) continue;
     s = (s / (2 * total)) / (1 + 0.03 * c.qt.size) + (c.type === "qa" ? 0.02 : 0);
-    if (s > bestScore) { bestScore = s; best = c; }
+    list.push({c, score:s});
   }
-  return bestScore >= 0.3 ? best.a : null;
+  return list.sort((x,y) => y.score - x.score);
 }
+const GENERIC = new Set(["faculty","member","list","all","show","email","qualification","dr","rev","ms","mr","mrs","sj","sjc","available","staff"]);
+function facultyList(query){
+  const qt = tokens(query);
+  if (!qt.includes("faculty") || qt.includes("many")) return null;
+  const people = chunks.filter(c => c.type === "fact" && c.q === "FACULTY");
+  if (!people.length) return null;
+  const known = new Set(); people.forEach(c => c.at.forEach(t => known.add(t)));
+  if (qt.some(t => !GENERIC.has(t) && known.has(t))) return null;   // asking about one person
+  const wantEmail = qt.includes("email");
+  const rows = people.map((c,i) => {
+    const m = c.a.match(/^(.+?) holds qualifications in (.+?) \(/), e = c.a.match(/Email: (\S+)/);
+    return (i+1) + ". " + (m ? m[1] + " (" + m[2] + ")" : c.a) + (wantEmail && e ? "\n   " + e[1] : "");
+  });
+  return {text: "Faculty of the Computer Science department (" + people.length + "):\n" + rows.join("\n"), say: "The department has " + people.length + " faculty members. Their names are shown on the screen."};
+}
+
+const MIN_ANSWER = 0.38, MIN_SUGGEST = 0.12;
 
 /*UI*/
 const chat = document.getElementById("chat"), input = document.getElementById("q");
@@ -110,11 +129,26 @@ function speak(text){
   const u = new SpeechSynthesisUtterance(text); u.lang = "en-IN";
   speechSynthesis.speak(u);
 }
+function suggest(items){
+  const box = document.createElement("div"); box.className = "m bot";
+  box.append("I am not sure. Did you mean:");
+  items.forEach(q => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "sug"; b.textContent = q;
+    b.onclick = () => ask(q); box.appendChild(b);
+  });
+  chat.appendChild(box); chat.scrollTop = chat.scrollHeight;
+}
 function ask(text){
   text = text.trim(); if (!text) return;
   add(text, "me");
-  const a = answer(text) || "I could not find that. Try asking about courses, subjects, faculty, fees, timings, placements or contact details.";
-  add(a, "bot"); speak(a);
+  const fl = facultyList(text);
+  if (fl) { add(fl.text, "bot"); speak(fl.say); return; }
+  const r = rank(text), top = r[0];
+  if (top && top.score >= MIN_ANSWER) { add(top.c.a, "bot"); speak(top.c.a); return; }
+  const qs = [...new Set(r.filter(x => x.c.type === "qa" && x.score >= MIN_SUGGEST).slice(0,3).map(x => x.c.q))];
+  if (qs.length) { suggest(qs); speak("I am not sure. Did you mean one of these questions?"); return; }
+  const msg = "I can only answer questions about the Computer Science department, such as courses, subjects, faculty, fees, timings, placements and contact details.";
+  add(msg, "bot"); speak(msg);
 }
 
 document.getElementById("f").addEventListener("submit", e => { e.preventDefault(); ask(input.value); input.value = ""; });
